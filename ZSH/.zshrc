@@ -267,6 +267,7 @@ case $OSTYPE in
     alias	stat='stat -x'
     alias	cputemp='sysctl -a | grep "dev.cpu.*.temperature"'
     alias	logg='tail -f'
+    alias	pkg-reinstall='pkg update -f && pkg upgrade -f'
 
     # sudo shortcuts
     alias	scat='sudo cat'
