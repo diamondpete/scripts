@@ -1,16 +1,17 @@
 #!/bin/sh
 # Build the sensor folder the Beszel agent reads (SYS_SENSORS=/run/beszel-sys):
-# the real sensors, plus the CPU, NVMe drives and Adaptec controllers under names
+# the real sensors, plus the CPU, NVMe drives and the LSI/Broadcom HBA under names
 # that say what they are. Names are worked out here at run time:
 #   cpu                             package reading only, not one line per core
 #   nic                             network chip's PHY reading, if it has one
 #   <owner>_nvme_a, <owner>_nvme_b  mirror pair, one Composite reading per drive
-#   <vm>_tank                       Adaptec controller, else hba<number>
+#   <vm>_tank                       HBA whose disks all belong to one VM, else hba
 # <owner> is the Proxmox VM whose config lists the drive's serial, else this host.
 set -eu
 ROOT=/run/beszel-sys/class/hwmon
 PVE=/etc/pve
 VM_CONFIGS=$PVE/qemu-server
+STORCLI=/opt/MegaRAID/storcli/storcli64
 mkdir -p "$ROOT"
 
 # vm_of <serial>: print the name of the VM that uses this disk, if any
@@ -54,17 +55,13 @@ nvme_list() {
   }'
 }
 
-# hba_name <controller>: name it after the VM using the disks attached to it
+# hba_name: name the HBA after the VM using its disks, if they all belong to one
+# ("nolog" stops storcli writing storcli.log files)
 hba_name() {
-  arcconf getconfig "$1" PD 2>/dev/null |
-    awk -F: 'tolower($1) ~ /serial number/ { gsub(/ /, "", $2); print $2 }' |
-    { vm=
-      while read -r serial; do
-        vm=$(vm_of "$serial")
-        [ -z "$vm" ] || break
-      done
-      echo "${vm:+${vm}_tank}"
-    }
+  "$STORCLI" /c0/eall/sall show all nolog 2>/dev/null |
+    awk -F= '$1 ~ /^SN *$/ { gsub(/ /, "", $2); print $2 }' |
+    while read -r serial; do vm_of "$serial"; done |
+    sort -u | awk '{ n++; vm = $0 } END { if (n == 1) print vm "_tank" }'
 }
 
 # Mirror the other real sensors so Beszel keeps seeing them
@@ -106,20 +103,22 @@ else
   done
 fi
 
-# Add each Adaptec controller's temperature (millidegrees C)
-for c in 1 2; do
-  t=$(arcconf getconfig $c AD 2>/dev/null | awk -F: '/Temperature/{print $2+0; exit}')
-  d="$ROOT/hwmon-hba$c"
-  # No reading: drop the old value so Beszel doesn't keep showing it as current
-  if [ -z "$t" ] || [ "$t" -le 0 ]; then
-    rm -f "$d/temp1_input"
-    continue
-  fi
-  mkdir -p "$d"
-  # Listing the disks is slow, so only do it until the controller has a VM name
-  if ! [ -s "$d/name" ] || [ "$(cat "$d/name")" = "hba$c" ]; then
-    name=$(hba_name "$c")
-    echo "${name:-hba$c}" > "$d/name"
-  fi
-  echo $((t * 1000)) > "$d/temp1_input.tmp" && mv "$d/temp1_input.tmp" "$d/temp1_input"
-done
+# The old Adaptec controllers' folders
+rm -rf "$ROOT"/hwmon-hba[0-9]
+
+# The HBA's temperature (millidegrees C)
+t=$("$STORCLI" /c0 show temperature nolog 2>/dev/null | awk '/ROC temperature/{print $NF+0; exit}') || t=""
+d="$ROOT/hwmon-hba"
+# No reading: drop the old value so Beszel doesn't keep showing it as current
+if [ -z "$t" ] || [ "$t" -le 0 ]; then
+  rm -f "$d/temp1_input"
+  exit 0
+fi
+mkdir -p "$d"
+# Listing the disks is slow, so name the HBA once, after the Proxmox config is mounted
+if [ ! -e "$d/.named" ]; then
+  name=$(hba_name)
+  echo "${name:-hba}" > "$d/name"
+  if [ ! -d "$PVE" ] || [ -e "$PVE/.version" ]; then touch "$d/.named"; fi
+fi
+echo $((t * 1000)) > "$d/temp1_input.tmp" && mv "$d/temp1_input.tmp" "$d/temp1_input"
