@@ -8,8 +8,8 @@ set -u
 ###
 PATH_PORTLIST="/usr/local/etc/poudriere.d/port-list"
 PATH_PORTS="/usr/local/poudriere/ports"
-TREES="HEAD overlay"
-OVERLAY="overlay"
+TREES="HEAD overlay ports"
+OVERLAYS="overlay ports"
 LOCKFILE="/var/run/rpoudriere.lock"
 
 BIN_POUDRIERE="/usr/local/bin/poudriere"
@@ -98,18 +98,19 @@ trees_update() {
 }
 
 #
-# Build the port list against every tree except the overlay, which is mounted
-# into each of those builds with -O instead of being built on its own.
+# Build the port list against every tree except the overlays, which are mounted
+# into each of those builds with -O instead of being built on their own.  A port
+# in more than one overlay comes from the first one listed.
 #
 poudriere_build() {
 	status=0
 
 	for tree in ${TREES}; do
-		[ "${tree}" = "${OVERLAY}" ] && continue
+		case " ${OVERLAYS} " in *" ${tree} "*) continue ;; esac
 
 		log "Building... ${tree}"
-		$BIN_POUDRIERE bulk -j "${JAIL}" -p "${tree}" -O "${OVERLAY}" \
-			-f "${PATH_PORTLIST}" || status=1
+		$BIN_POUDRIERE bulk -j "${JAIL}" -p "${tree}" \
+			$(printf ' -O %s' ${OVERLAYS}) -f "${PATH_PORTLIST}" || status=1
 	done
 
 	return ${status}
